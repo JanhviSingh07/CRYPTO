@@ -1,0 +1,7 @@
+services:
+  starter:
+    image: python:3.12-slim
+    working_dir: /project
+    volumes:
+      - .:/project
+    command: sh -c "pip install --disable-pip-version-check -r requirements.txt && python -m src.demo"
