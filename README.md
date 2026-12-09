@@ -1,10 +1,45 @@
 # Early Detection of Cryptocurrency Pump-and-Dump Schemes: A Hybrid Unsupervised-Supervised Approach with Real-Time Monitoring
 
-**Day 1–3 starter** for a 30-day academic project. The working pipeline collects closed Binance Spot candles, computes causal features, and injects reproducible synthetic events into a copy of the candles. The final system will compare three base models and a hybrid, then expose alert monitoring through FastAPI and React.
+This project detects suspicious activity using closed, one-minute Binance Spot candles. The FastAPI and React dashboard supports historical XGBoost replay, TreeSHAP explanations for recorded alerts, and experimental live BTC/USDT scoring.
 
-The project defines **early** as an alert emitted before the observed event peak. Pre-announcement alerts are tracked separately. See the [submission blueprint](reports/submission-blueprint.md) for label provenance, leakage controls, metrics and the day-by-day plan.
+On the chronological test, reference XGBoost detected 28 of 61 documented events at least one minute before the observed peak (45.9% event recall). Among the 35 events with a scoreable candle at that lead time, it detected 28 (80.0%). Live BTC/USDT performance remains unvalidated. In one local run of 10 closed candles, median close-to-backend-score time was 1.96 seconds.
 
-## Run locally
+## Run the dashboard
+
+Use Python 3.12 and Node.js 24. With the project virtual environment active, run these commands from the repository root:
+
+```bash
+python -m pip install -r backend/requirements-dashboard.txt
+npm --prefix frontend ci
+npm --prefix frontend run build
+python -m uvicorn backend.replay_api:app
+```
+
+In Windows PowerShell, use `npm.cmd` for both npm commands if script execution is restricted. Open the [local dashboard](http://127.0.0.1:8000/).
+
+### Dashboard inputs
+
+Use the processed files and frozen reference model from an existing benchmark run. Keep these relative paths under `data/processed/`:
+
+| Path | Used by |
+| --- | --- |
+| `reference_models/xgboost.json` and `reference_models/model_policy.json` | Historical replay and live scores |
+| `binance_event_splits.csv`, `baseline_rows.csv`, and `reference_models/model_alerts.csv` | Historical replay |
+| `post_alert_study/test_chronological/post_alert_price_path.png` | Optional post-alert chart |
+
+Live candles require outbound access to the public Binance Spot REST and WebSocket feeds. The dashboard uses the historical XGBoost validation threshold for the live demo.
+
+### Run the dashboard in Docker
+
+With the processed files in place and Docker running, start the dashboard service:
+
+```bash
+docker compose up --build dashboard
+```
+
+Compose mounts `data/processed` read-only and publishes the dashboard at [http://127.0.0.1:8000/](http://127.0.0.1:8000/). The image builds the React frontend and serves it with FastAPI. The processed data and model artifacts are supplied through the volume at runtime. Use **Historical replay → Jump to first alert** to verify the explanation panel. In **Live candles**, wait for the next finalized candle to verify live scoring.
+
+## Run the offline starter demo
 
 From the extracted project directory, use Python 3.12.
 
@@ -61,4 +96,7 @@ The simulator imposes a seeded price-and-activity shock and records the rise and
 
 ## Repository map
 
-`src/ingestion/`, `src/features/` and `src/synthetic/` contain the starter. `tests/` checks pagination, archive parsing, feature causality, gaps and deterministic injection. `reports/` contains the [submission blueprint](reports/submission-blueprint.md) and [resume copy](reports/resume-bullets.md). `notebooks/`, `src/models/`, `src/evaluation/`, `src/explain/`, `backend/` and `frontend/` reserve the requested paths for later milestones.
+- `src/ingestion/` and `src/features/` prepare historical candles and causal feature rows.
+- `src/models/` and `src/evaluation/` train the reference and hybrid models, evaluate alerts, and run robustness checks.
+- `backend/` and `frontend/` serve the replay and live dashboard.
+- `tests/` checks pagination, archive parsing, feature causality, gaps and deterministic injection.

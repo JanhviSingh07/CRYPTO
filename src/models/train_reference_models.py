@@ -53,27 +53,37 @@ def load_inputs(rows_path, events_path):
     return rows.sort_values(["pair", "close_time"]).reset_index(drop=True), events
 
 
-def fit_models(rows, seed=SEED):
+def supervised_training_rows(rows):
     train = rows.loc[
         rows["split"].eq("train") & rows["row_label"].isin(["background", "pre_peak"])
     ]
-    features = train[list(FEATURE_COLUMNS)]
     labels = train["row_label"].eq("pre_peak").astype("int32")
     positive = int(labels.sum())
     negative = len(labels) - positive
     if not positive or not negative:
         raise ValueError("Train needs both pre-peak and background rows.")
     counts = {"training_pre_peak_rows": positive, "training_background_rows": negative}
-    forest = IsolationForest(
-        n_estimators=200, max_samples=1024, random_state=seed, n_jobs=JOBS
-    ).fit(features.loc[labels.eq(0)])
-    trees = xgb.XGBClassifier(
+    return train, labels, counts
+
+
+def fit_reference_xgboost(features, labels, seed=SEED):
+    positive = int(labels.sum())
+    negative = len(labels) - positive
+    return xgb.XGBClassifier(
         n_estimators=200, max_depth=4, learning_rate=0.05, min_child_weight=5,
         subsample=0.8, colsample_bytree=0.8, tree_method="hist",
         objective="binary:logistic", eval_metric="logloss",
         scale_pos_weight=negative / positive, random_state=seed, n_jobs=JOBS,
     ).fit(features, labels)
-    return forest, trees, counts
+
+
+def fit_models(rows, seed=SEED):
+    train, labels, counts = supervised_training_rows(rows)
+    features = train[list(FEATURE_COLUMNS)]
+    forest = IsolationForest(
+        n_estimators=200, max_samples=1024, random_state=seed, n_jobs=JOBS
+    ).fit(features.loc[labels.eq(0)])
+    return forest, fit_reference_xgboost(features, labels, seed), counts
 
 
 def select_threshold(rows, events):
@@ -90,8 +100,8 @@ def select_threshold(rows, events):
     return max(eligible)[-1] if eligible else None
 
 
-def score_model(name, model, evaluation, events, output, *, save_scores=True):
-    features = evaluation[list(FEATURE_COLUMNS)]
+def score_model(name, model, evaluation, events, output, *, save_scores=True, feature_names=FEATURE_COLUMNS):
+    features = evaluation[list(feature_names)]
     if name == "isolation_forest":
         scores = -model.score_samples(features)
     else:

@@ -60,6 +60,7 @@ class LiveFeed:
         self.missed_minutes = 0
         self.features = latest_features(SYMBOL, [])
         self.scoring = LiveScoring(model_dir)
+        self.latency_samples = deque(maxlen=120)
 
     def extend(self, candles):
         changed = False
@@ -79,6 +80,30 @@ class LiveFeed:
                 self.features = {"state": "invalid_window", "consecutive_candles": 0,
                                  "required_candles": WARMUP}
             self.scoring.update(self.features)
+
+    async def accept_closed_candle(self, candle, received_ns):
+        gap = bool(self.candles and candle["open_ms"] > self.candles[-1]["open_ms"] + MINUTE_MS)
+        if gap:
+            await self.restore_history(candle["open_ms"])
+        # A duplicate must not generate a second timing sample.
+        if self.candles and candle["open_ms"] <= self.candles[-1]["open_ms"]:
+            return
+        self.extend([candle])
+        processing_ms = (time.perf_counter_ns() - received_ns) / 1_000_000
+        latest = self.scoring.latest
+        if latest["state"] != "scored":
+            return
+
+        close_to_receive_ms = candle["received_ms"] - candle["close_ms"]
+        self.latency_samples.append({
+            "close_ms": candle["close_ms"],
+            "received_ms": candle["received_ms"],
+            "close_to_receive_ms": close_to_receive_ms,
+            "receive_to_score_ms": processing_ms,
+            "close_to_score_ms": close_to_receive_ms + processing_ms,
+            "first_score_in_session": not self.latency_samples,
+            "gap_repair_attempted": gap,
+        })
 
     async def restore_history(self, end_ms):
         start_ms = end_ms - HISTORY_MINUTES * MINUTE_MS
@@ -110,6 +135,7 @@ class LiveFeed:
             "last_candle_age_ms": age, "missed_minutes": self.missed_minutes,
             "candles": list(reversed(self.candles))[:20], "features": self.features,
             "scoring": self.scoring.snapshot(),
+            "latency_samples": list(self.latency_samples),
         }
 
     async def run(self):
@@ -121,14 +147,13 @@ class LiveFeed:
                     await self.restore_history(now_ms() // MINUTE_MS * MINUTE_MS)
                     while True:
                         message = await asyncio.wait_for(socket.recv(), timeout=45)
+                        received_ns = time.perf_counter_ns()
                         self.last_message_ms = now_ms()
                         candle = closed_candle(message, self.last_message_ms)
                         delay = 1
                         if candle is None:
                             continue
-                        if self.candles and candle["open_ms"] > self.candles[-1]["open_ms"] + MINUTE_MS:
-                            await self.restore_history(candle["open_ms"])
-                        self.extend([candle])
+                        await self.accept_closed_candle(candle, received_ns)
             except (OSError, TimeoutError, WebSocketException) as exc:
                 self.connection = "reconnecting"
                 log.warning("Binance candle feed disconnected (%s). Retrying in %s seconds.",

@@ -1,0 +1,5 @@
+-r ../requirements.txt
+-r requirements-replay.txt
+-r requirements-live.txt
+scikit-learn==1.6.1
+xgboost-cpu==2.1.4

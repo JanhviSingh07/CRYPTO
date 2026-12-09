@@ -1,0 +1,15 @@
+**
+!requirements.txt
+!backend/
+!backend/*.py
+!backend/requirements*.txt
+!src/
+!src/**/
+!src/**/*.py
+!frontend/
+!frontend/index.html
+!frontend/package.json
+!frontend/package-lock.json
+!frontend/vite.config.js
+!frontend/src/
+!frontend/src/**
