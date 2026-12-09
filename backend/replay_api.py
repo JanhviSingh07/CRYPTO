@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 import pandas as pd
 from xgboost import XGBClassifier
@@ -85,6 +86,14 @@ def replay(event_id: str):
     return {"mode": "historical_replay", "pair": event["pair"], "split": event["split"],
             "announcement": start.isoformat(), "peak": peak.isoformat(),
             "threshold": threshold, "points": points}
+
+
+@app.get("/api/post-alert-study/figure")
+def post_alert_figure():
+    figure = DATA / "post_alert_study/test_chronological/post_alert_price_path.png"
+    if not figure.is_file():
+        raise HTTPException(status_code=404, detail="Generate the chronological post-alert study first.")
+    return FileResponse(figure, media_type="image/png")
 
 
 DIST = ROOT / "frontend/dist"

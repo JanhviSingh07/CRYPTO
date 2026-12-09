@@ -25,6 +25,8 @@ function ReplayChart({ event, position }) {
       node.width = width * ratio
       node.height = height * ratio
       const ctx = node.getContext('2d')
+      const palette = getComputedStyle(node)
+      const themeColor = (name) => palette.getPropertyValue(name).trim()
       ctx.scale(ratio, ratio)
       const { points, announcement, peak } = event
       const shown = points.slice(0, position + 1)
@@ -39,16 +41,17 @@ function ReplayChart({ event, position }) {
       ctx.font = '11px system-ui'
       for (let i = 0; i < 4; i++) {
         const value = low + (spread * i) / 3
-        ctx.strokeStyle = '#233342'
+        ctx.strokeStyle = themeColor('--chart-grid')
         ctx.beginPath()
         ctx.moveTo(58, y(value))
         ctx.lineTo(width - 20, y(value))
         ctx.stroke()
-        ctx.fillStyle = '#a5b6c6'
+        ctx.fillStyle = themeColor('--text-muted')
         ctx.fillText(value.toPrecision(4), 4, y(value) + 4)
       }
       const currentTime = Date.parse(shown.at(-1).time)
-      for (const [time, color] of [[announcement, '#e2b665'], [peak, '#d98ba0']]) {
+      ctx.lineWidth = 2
+      for (const [time, color] of [[announcement, themeColor('--chart-announcement')], [peak, themeColor('--chart-peak')]]) {
         const stamp = Date.parse(time)
         if (stamp < start || stamp > currentTime) continue
         ctx.strokeStyle = color
@@ -59,7 +62,7 @@ function ReplayChart({ event, position }) {
         ctx.stroke()
         ctx.setLineDash([])
       }
-      ctx.strokeStyle = '#75cce0'
+      ctx.strokeStyle = themeColor('--chart-price')
       ctx.lineWidth = 2
       ctx.beginPath()
       shown.forEach((point, i) => {
@@ -68,7 +71,7 @@ function ReplayChart({ event, position }) {
       })
       ctx.stroke()
       for (const point of shown.filter((bar) => bar.recorded_alert)) {
-        ctx.fillStyle = '#7bedaf'
+        ctx.fillStyle = themeColor('--chart-alert')
         ctx.beginPath()
         ctx.arc(x(point.time), y(point.close), 5, 0, 2 * Math.PI)
         ctx.fill()
@@ -80,6 +83,18 @@ function ReplayChart({ event, position }) {
     return () => observer.disconnect()
   }, [event, position])
   return <canvas ref={canvas} aria-label="Historical closing price with announcement, peak and recorded alert markers" />
+}
+
+function PostAlertStudy() {
+  const [unavailable, setUnavailable] = useState(false)
+  return <section className="panel post-alert-study" aria-labelledby="post-alert-title">
+    <h2 id="post-alert-title">Post-alert price path</h2>
+    <p>Historical chronological test. Matched event alerts and sampled quiet-day alerts.</p>
+    {unavailable
+      ? <p role="status">Run the post-alert study to generate the chart.</p>
+      : <img src="/api/post-alert-study/figure" onError={() => setUnavailable(true)}
+          loading="lazy" alt="Median returns 1, 5 and 15 minutes after XGBoost alerts, with confidence intervals and sample counts" />}
+  </section>
 }
 
 function App() {
@@ -159,6 +174,7 @@ function App() {
           : point.passes_threshold ? 'Above threshold · no recorded emission' : 'Below alert threshold'}</p>
       </section>
     </>}
+    <PostAlertStudy />
   </main>
 }
 
