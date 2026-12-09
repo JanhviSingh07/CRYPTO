@@ -1,28 +1,60 @@
 """Local FastAPI endpoints for historical XGBoost replay."""
 
+import asyncio
+from contextlib import asynccontextmanager, suppress
 from functools import lru_cache
-import json
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 import pandas as pd
-from xgboost import XGBClassifier
+from xgboost.core import XGBoostError
+
+from backend.alert_explanations import explain_alerts
+from backend.live_feed import SYMBOL, LiveFeed
+from backend.live_features import compare_with_offline
+from backend.live_scoring import REFERENCE_MODELS, load_reference_model
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data/processed"
-MODELS = DATA / "reference_models"
+MODELS = REFERENCE_MODELS
 TEST_SPLITS = ("test_chronological", "test_unseen_coin")
 
-app = FastAPI(title="Crypto Detector Historical Replay")
+@asynccontextmanager
+async def lifespan(application):
+    application.state.live_feed = LiveFeed(model_dir=MODELS)
+    task = asyncio.create_task(application.state.live_feed.run())
+    try:
+        yield
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+
+app = FastAPI(title="Crypto Detector", lifespan=lifespan)
+
+
+@app.get("/api/live")
+async def live_status():
+    return app.state.live_feed.snapshot()
+
+
+@app.post("/api/live/features/check")
+async def live_feature_check():
+    latest = app.state.live_feed.features
+    if latest["state"] != "ready" or latest["source"] != "websocket":
+        raise HTTPException(status_code=409, detail="Wait for a closed WebSocket candle with ready features.")
+    try:
+        return await asyncio.to_thread(compare_with_offline, SYMBOL, latest)
+    except (RuntimeError, OSError, ValueError) as exc:
+        raise HTTPException(status_code=503, detail="The matching REST history is unavailable. Try again shortly.") from exc
 
 
 @lru_cache(maxsize=1)
 def replay_data():
-    policy = json.loads((MODELS / "model_policy.json").read_text(encoding="utf-8"))
-    model = XGBClassifier()
-    model.load_model(MODELS / "xgboost.json")
+    policy, model = load_reference_model(MODELS)
     events = pd.read_csv(DATA / "binance_event_splits.csv")
     events = events.loc[events["split"].isin(TEST_SPLITS)].set_index("event_id")
     for name in ("event_time_utc", "peak_close_time_utc", "window_end_exclusive_utc"):
@@ -41,7 +73,7 @@ def replay_data():
 def load_or_503():
     try:
         return replay_data()
-    except (FileNotFoundError, ValueError, OSError) as exc:
+    except (ValueError, OSError, XGBoostError) as exc:
         raise HTTPException(status_code=503, detail="Run Days 7–12 data preparation and scoring first.") from exc
 
 
@@ -70,10 +102,13 @@ def replay(event_id: str):
     ].sort_values("close_time")
     if window.empty:
         raise HTTPException(status_code=404, detail="No scoring-ready rows for this event.")
-    scores = model.predict_proba(window[policy["feature_order"]])[:, 1]
+    features = window[policy["feature_order"]]
+    scores = model.predict_proba(features)[:, 1]
     recorded = alerts.loc[alerts["pair"].eq(event["pair"]) & alerts["split"].eq(event["split"])]
     emissions = recorded.set_index("alert_close_time_utc")["matched_event_id"]
     threshold = policy["thresholds"]["xgboost"]
+    alert_rows = window["close_time"].isin(emissions.index).to_numpy()
+    explanations = iter(explain_alerts(model, features.loc[alert_rows]) if alert_rows.any() else [])
     points = []
     for bar, score in zip(window.itertuples(index=False), scores):
         timestamp = bar.close_time
@@ -82,6 +117,7 @@ def replay(event_id: str):
             "passes_threshold": threshold is not None and float(score) >= threshold,
             "recorded_alert": timestamp in emissions,
             "matched_this_event": emissions.get(timestamp) == event_id,
+            "explanation": next(explanations) if timestamp in emissions else None,
         })
     return {"mode": "historical_replay", "pair": event["pair"], "split": event["split"],
             "announcement": start.isoformat(), "peak": peak.isoformat(),
